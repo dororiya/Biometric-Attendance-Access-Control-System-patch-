@@ -1,0 +1,227 @@
+diff --git a/board/raspberrypi/config_5.txt b/board/raspberrypi/config_5.txt
+index 3fa74684..304a7f79 100644
+--- a/board/raspberrypi/config_5.txt
++++ b/board/raspberrypi/config_5.txt
+@@ -18 +18,4 @@
+ enable_rp1_uart=1
++
++# UART2 for the AS608 fingerprint sensor (/dev/ttyAMA2, GPIO4/5)
++dtoverlay=uart2-pi5
+diff --git a/board/raspberrypi/logtel-overlay/etc/avahi/avahi-daemon.conf b/board/raspberrypi/logtel-overlay/etc/avahi/avahi-daemon.conf
+new file mode 100644
+index 00000000..1dca7170
+--- /dev/null
++++ b/board/raspberrypi/logtel-overlay/etc/avahi/avahi-daemon.conf
+@@ -0,0 +1,72 @@
++# This file is part of avahi.
++#
++# avahi is free software; you can redistribute it and/or modify it
++# under the terms of the GNU Lesser General Public License as
++# published by the Free Software Foundation; either version 2 of the
++# License, or (at your option) any later version.
++#
++# avahi is distributed in the hope that it will be useful, but WITHOUT
++# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
++# or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public
++# License for more details.
++#
++# You should have received a copy of the GNU Lesser General Public
++# License along with avahi; if not, write to the Free Software
++# Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA 02111-1307
++# USA.
++
++# See avahi-daemon.conf(5) for more information on this configuration
++# file!
++
++[server]
++# Final project (PDR FR-12): the web page is at https://attendance.local/
++# Only the avahi (mDNS) name: the hostname stays "buildroot".
++host-name=attendance
++#host-name=foo
++#domain-name=local
++#browse-domains=0pointer.de, zeroconf.org
++use-ipv4=yes
++use-ipv6=yes
++#allow-interfaces=eth0
++#deny-interfaces=eth1
++#check-response-ttl=no
++#use-iff-running=no
++#enable-dbus=yes
++#disallow-other-stacks=no
++#allow-point-to-point=no
++#cache-entries-max=4096
++#clients-max=4096
++#objects-per-client-max=1024
++#entries-per-entry-group-max=32
++ratelimit-interval-usec=1000000
++ratelimit-burst=1000
++
++[wide-area]
++enable-wide-area=yes
++
++[publish]
++#disable-publishing=no
++#disable-user-service-publishing=no
++#add-service-cookie=no
++#publish-addresses=yes
++publish-hinfo=no
++publish-workstation=no
++#publish-domain=yes
++#publish-dns-servers=192.168.50.1, 192.168.50.2
++#publish-resolv-conf-dns-servers=yes
++#publish-aaaa-on-ipv4=yes
++#publish-a-on-ipv6=no
++
++[reflector]
++#enable-reflector=no
++#reflect-ipv=no
++#reflect-filters=_airplay._tcp.local,_raop._tcp.local
++
++[rlimits]
++#rlimit-as=
++#rlimit-core=0
++#rlimit-data=8388608
++#rlimit-fsize=0
++#rlimit-nofile=768
++#rlimit-stack=8388608
++#rlimit-nproc=3
+diff --git a/board/raspberrypi/logtel-overlay/etc/init.d/S99attendd b/board/raspberrypi/logtel-overlay/etc/init.d/S99attendd
+new file mode 100755
+index 00000000..50ec65fd
+--- /dev/null
++++ b/board/raspberrypi/logtel-overlay/etc/init.d/S99attendd
+@@ -0,0 +1,75 @@
++#!/bin/sh
++#
++# Starts attendd, the attendance and door program (final project).
++# S99: after the network (S40), NTP (S49) and avahi (S50).
++# The program is /usr/bin/attendd, the web pages are in /var/www,
++# the certificate is in /etc/attendd and the database is in /var/lib/attendd
++#
++
++DAEMON="/usr/bin/attendd"
++PIDFILE="/var/run/attendd.pid"
++
++start() {
++	printf 'Starting attendd: '
++	if [ ! -x "$DAEMON" ]; then
++		echo "FAIL (no $DAEMON)"
++		return 1
++	fi
++	# If the sensor does not answer, attendd exits after about 2 s.
++	# So start it, wait 4 s, and check that it still runs: up to 5 tries.
++	i=1
++	while [ $i -le 5 ]; do
++		# -b: in the background, -m: write the pid file
++		start-stop-daemon -S -q -b -m -p "$PIDFILE" -x "$DAEMON"
++		status=$?
++		if [ "$status" -ne 0 ]; then
++			echo "FAIL (already running?)"
++			return "$status"
++		fi
++		sleep 4
++		if kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
++			echo "OK"
++			return 0
++		fi
++		printf 'try %d ended, ' "$i"
++		i=$((i + 1))
++	done
++	rm -f "$PIDFILE"
++	echo "FAIL (see /var/log/attendd.log)"
++	return 1
++}
++
++stop() {
++	printf 'Stopping attendd: '
++	# SIGTERM: attendd ends the scan session, locks the door and closes the database
++	start-stop-daemon -K -q -p "$PIDFILE"
++	status=$?
++	if [ "$status" -ne 0 ]; then
++		echo "FAIL (not running)"
++		rm -f "$PIDFILE"
++		return "$status"
++	fi
++	# attendd first ends the scan that runs now: 5 s for each finger,
++	# and adding a fingerprint has 3 steps (15 s). So wait up to 20 s
++	i=0
++	while [ $i -lt 20 ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; do
++		sleep 1
++		i=$((i + 1))
++	done
++	rm -f "$PIDFILE"
++	echo "OK"
++	return 0
++}
++
++restart() {
++	stop
++	start
++}
++
++case "$1" in
++	start|stop|restart)
++		"$1";;
++	*)
++		echo "Usage: $0 {start|stop|restart}"
++		exit 1
++esac
+diff --git a/board/raspberrypi/logtel-overlay/etc/rsyslog.d/attendd.conf b/board/raspberrypi/logtel-overlay/etc/rsyslog.d/attendd.conf
+new file mode 100644
+index 00000000..0c8b678b
+--- /dev/null
++++ b/board/raspberrypi/logtel-overlay/etc/rsyslog.d/attendd.conf
+@@ -0,0 +1,5 @@
++# attendd (the attendance program) logs with facility local0.
++# Write its messages to their own file.
++local0.*    /var/log/attendd.log
++# Stop here, so the same messages do not go to /var/log/messages too.
++& stop
+diff --git a/board/raspberrypi/post-build.sh b/board/raspberrypi/post-build.sh
+index 73026e59..e5cf9f3e 100755
+--- a/board/raspberrypi/post-build.sh
++++ b/board/raspberrypi/post-build.sh
+@@ -16 +16,8 @@
+ fi
++
++# Final project: keep the logs on the SD card, so they stay after a reboot.
++# Before, /var/log was a link to /tmp (RAM), which is cleared at every reboot.
++if [ -L "${TARGET_DIR}/var/log" ]; then
++    rm "${TARGET_DIR}/var/log"
++    mkdir "${TARGET_DIR}/var/log"
++fi
+diff --git a/configs/trn_raspberrypi5_defconfig b/configs/trn_raspberrypi5_defconfig
+index 2906b9b0..4913b5cd 100644
+--- a/configs/trn_raspberrypi5_defconfig
++++ b/configs/trn_raspberrypi5_defconfig
+@@ -11,2 +11,4 @@
+ BR2_SYSTEM_DHCP="eth0"
++BR2_TARGET_TZ_INFO=y
++BR2_TARGET_LOCALTIME="Asia/Jerusalem"
+ BR2_ROOTFS_OVERLAY="board/raspberrypi5/logtel-overlay"
+@@ -33,5 +35,12 @@
+ BR2_PACKAGE_I2C_TOOLS=y
++BR2_PACKAGE_SQLITE=y
+ BR2_PACKAGE_LIBGPIOD=y
+ BR2_PACKAGE_LIBGPIOD_TOOLS=y
++BR2_PACKAGE_AVAHI=y
++BR2_PACKAGE_AVAHI_DAEMON=y
++BR2_PACKAGE_CIVETWEB=y
++BR2_PACKAGE_CIVETWEB_LIB=y
++BR2_PACKAGE_DROPBEAR=y
+ BR2_PACKAGE_IW=y
++BR2_PACKAGE_NTP=y
+ BR2_PACKAGE_WIRELESS_REGDB=y
+@@ -53,2 +62,3 @@
+ BR2_PACKAGE_KMOD_TOOLS=y
++BR2_PACKAGE_RSYSLOG=y
+ BR2_TARGET_ROOTFS_EXT2=y
+diff --git a/package/civetweb/civetweb.mk b/package/civetweb/civetweb.mk
+index af221e91..45c1073b 100644
+--- a/package/civetweb/civetweb.mk
++++ b/package/civetweb/civetweb.mk
+@@ -17,2 +17,4 @@
+ 	$(if $(BR2_INSTALL_LIBSTDCPP),WITH_CPP=1)
++# Final project: WebSocket, for the live feed of the web pages
++CIVETWEB_CONF_OPTS += WITH_WEBSOCKET=1
+ CIVETWEB_COPT = -DHAVE_POSIX_FALLOCATE=0
